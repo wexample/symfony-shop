@@ -71,6 +71,29 @@ class CheckoutTest extends AbstractCartTestCase
         $this->assertSame(['quantity' => 1, 'amount' => 3000, 'count' => 1], $sales);
     }
 
+    public function testAPaymentOpenedForAnEarlierContentDoesNotPayTheCart(): void
+    {
+        $cart = $this->carts()->create();
+        $this->carts()->addProduct($cart, $this->product(1000));
+        $initiation = $this->checkout()->checkout($cart, 'card');
+
+        // Back to the cart, the payment page left open in another tab: more
+        // is added, then the page still open is paid, at its first amount.
+        $this->checkout()->reopen($cart);
+        $this->carts()->addProduct($cart, $this->product(50000, slug: 'more'));
+        $this->payments()->handleNotification($this->provider()->succeed($initiation->providerReference));
+
+        $this->assertSame(CartStatus::Error, $cart->getStatus());
+        $this->assertNull($cart->getDatePaid());
+        $this->assertSame(0, $this->events()->count(CartPaidEvent::class));
+        $this->assertCount(0, static::getContainer()->get(RecordingPaidHandler::class)->handled);
+        // The money that came — the first content, its tax included — is
+        // known of the cart, for whoever sorts it out.
+        $this->assertSame(PaymentStatus::Succeeded, $cart->getPayment()->getStatus());
+        $this->assertSame(1200, $cart->getPayment()->getAmount());
+        $this->assertGreaterThan(1200, $cart->getPayableAmount());
+    }
+
     public function testFailedPaymentReopensTheCart(): void
     {
         $cart = $this->carts()->create();

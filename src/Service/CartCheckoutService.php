@@ -123,6 +123,19 @@ class CartCheckoutService
             return false;
         }
 
+        // The money received pays the cart as it is now, or does not pay it:
+        // a payment opened for what the cart held earlier — the buyer went
+        // back to it and added to it, the payment page left open — is the
+        // price of that content. The cart is set aside for someone to look
+        // at, with the payment that came, and nothing of it is delivered.
+        if ($payment && ($payment->getAmount() !== $cart->getPayableAmount() || $payment->getCurrencyCode() !== $cart->getPayableCurrencyCode())) {
+            $cart->setStatus(CartStatus::Error)->setPayment($payment);
+            $this->stockService->releaseCart($cart, flush: false);
+            $this->entityManager->flush();
+
+            return false;
+        }
+
         $cart->setStatus(CartStatus::Paid)
             ->setDatePaid($payment?->getDatePaid() ?? new DateTimeImmutable());
 
