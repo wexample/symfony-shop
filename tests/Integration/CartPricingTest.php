@@ -59,6 +59,27 @@ class CartPricingTest extends AbstractCartTestCase
         $this->assertSame(220, $cart->calcPriceFinal());
     }
 
+    public function testAFixedFinalPriceIsChargedForEachUnit(): void
+    {
+        $product = $this->product(500, 1000, slug: 'workshop');
+        $presenter = (new ProductVariation())->setName('role')->setValue('presenter')
+            ->setPriceAction(VariationPriceAction::PriceFinal, 2200);
+        $product->addVariation($presenter);
+        $this->em()->flush();
+
+        $cart = $this->carts()->create();
+        $item = $this->carts()->addProduct($cart, $product, variations: [$presenter]);
+        $this->assertSame(2200, $cart->calcPriceFinal());
+
+        // Three seats at 22.00 each, not three for the price of one.
+        $this->carts()->setQuantity($item, 3);
+        $this->assertSame(6600, $item->calcPriceFinal());
+        $this->assertSame(6600, $cart->calcPriceFinal());
+
+        $this->carts()->setQuantity($item, 1);
+        $this->assertSame(2200, $cart->calcPriceFinal());
+    }
+
     public function testFreeAmountAndPriceResolver(): void
     {
         $donation = $this->product(0, 0, 'donation', 'donation')->setFreeAmount(true);

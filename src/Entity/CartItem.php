@@ -193,9 +193,23 @@ class CartItem extends AbstractEntity implements PricedLineInterface, Discounted
         }
 
         $this->priceRaw = $raw;
-        $this->priceOverridden = $final;
+        // A final price is said for one unit; the line's, which is what the
+        // override stands for, is that price as many times as it is taken.
+        $this->priceOverridden = null === $final
+            ? null
+            : RateHelper::mulDiv($final, $this->getQuantity() ?? 0, $this->getQuantityScale());
 
         return $this->updatePriceTotal();
+    }
+
+    /**
+     * The line's fixed price follows its quantity, as its computed one does.
+     */
+    public function setQuantity(?int $quantity): static
+    {
+        $this->quantity = $quantity;
+
+        return $this->applyVariations();
     }
 
     public function getPriceVatDefault(): int
