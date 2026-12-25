@@ -1,6 +1,6 @@
 # symfony_shop
 
-Version: 7.0.8
+Version: 8.0.0
 
 Cart and catalog for Symfony: price snapshots, variations, schedules, stock reservation, checkout through symfony-payment
 
