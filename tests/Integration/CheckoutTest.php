@@ -10,11 +10,13 @@ use Wexample\SymfonyPayment\Enum\PaymentStatus;
 use Wexample\SymfonyShop\Entity\ProductAvailability;
 use Wexample\SymfonyShop\Entity\Schedule;
 use Wexample\SymfonyShop\Enum\CartStatus;
+use Wexample\SymfonyShop\Enum\ReservationStatus;
 use Wexample\SymfonyShop\Event\CartExpiredEvent;
 use Wexample\SymfonyShop\Event\CartPaidEvent;
 use Wexample\SymfonyShop\Exception\CartNotEditableException;
 use Wexample\SymfonyShop\Exception\OutOfStockException;
 use Wexample\SymfonyShop\Repository\CartItemRepository;
+use Wexample\SymfonyShop\Repository\StockReservationRepository;
 use Wexample\SymfonyShop\Tests\Fixtures\Handler\CartEventRecorder;
 use Wexample\SymfonyShop\Tests\Fixtures\Handler\RecordingPaidHandler;
 
@@ -81,6 +83,57 @@ class CheckoutTest extends AbstractCartTestCase
         $this->assertSame(PaymentStatus::Failed, $cart->getPayment()->getStatus());
     }
 
+    public function testCheckingOutAgainAfterAChangeKeepsTheCartWaitingAndItsStockHeld(): void
+    {
+        $product = $this->product(1000, 0, slug: 'ticket');
+        $availability = (new ProductAvailability())->setQuantity(5);
+        $product->addAvailability($availability);
+        $this->em()->flush();
+
+        $cart = $this->carts()->create();
+        $item = $this->carts()->addProduct($cart, $product);
+        $this->checkout()->checkout($cart, 'card');
+        $first = $cart->getPayment();
+
+        // Back to the cart, one more unit, then the payment step again.
+        $this->checkout()->reopen($cart);
+        $this->carts()->setQuantity($item, 2);
+        $initiation = $this->checkout()->checkout($cart, 'card');
+
+        // The payment of the old amount was replaced: canceling it is not the
+        // buyer giving up, the cart being paid stays frozen and holds its stock.
+        $this->assertSame(PaymentStatus::Canceled, $first->getStatus());
+        $this->assertSame(2000, $cart->getPayment()->getAmount());
+        $this->assertSame(CartStatus::WaitingPayment, $cart->getStatus());
+        $this->assertSame(3, $this->stock()->getAvailable($availability));
+
+        $this->payments()->handleNotification($this->provider()->succeed($initiation->providerReference));
+
+        $this->assertSame(CartStatus::Paid, $cart->getStatus());
+        $this->assertSame(3, $this->stock()->getAvailable($availability));
+    }
+
+    public function testAnotherMethodChosenAfterADeclinedCardKeepsTheStockHeld(): void
+    {
+        $product = $this->product(1000, 0, slug: 'ticket');
+        $availability = (new ProductAvailability())->setQuantity(5);
+        $product->addAvailability($availability);
+        $this->em()->flush();
+
+        $cart = $this->carts()->create();
+        $this->carts()->addProduct($cart, $product, quantity: 2);
+        $initiation = $this->checkout()->checkout($cart, 'card');
+        $this->payments()->handleNotification($this->provider()->fail($initiation->providerReference));
+        $this->assertSame(CartStatus::Opened, $cart->getStatus());
+
+        // Paid by transfer instead: the card payment, failed, is replaced.
+        $this->checkout()->checkout($cart, 'transfer');
+
+        $this->assertSame('transfer', $cart->getPayment()->getMethod());
+        $this->assertSame(CartStatus::AwaitingValidation, $cart->getStatus());
+        $this->assertSame(3, $this->stock()->getAvailable($availability));
+    }
+
     public function testFreeCartIsPaidWithoutProvider(): void
     {
         $cart = $this->carts()->create();
@@ -121,6 +174,60 @@ class CheckoutTest extends AbstractCartTestCase
         // Sold out keeps the row.
         $this->em()->clear();
         $this->assertNotNull($this->em()->find(ProductAvailability::class, $availability->getId()));
+    }
+
+    public function testACartCheckedOutAgainIsNotRefusedTheLastUnitItHolds(): void
+    {
+        $product = $this->product(1000, 0, slug: 'seat');
+        $availability = (new ProductAvailability())->setQuantity(1);
+        $product->addAvailability($availability);
+        $this->em()->flush();
+
+        $cart = $this->carts()->create();
+        $this->carts()->addProduct($cart, $product);
+        $this->checkout()->checkout($cart, 'card');
+        $this->assertSame(0, $this->stock()->getAvailable($availability));
+
+        // The payment step submitted a second time: the last seat is the cart's own.
+        $this->checkout()->checkout($cart, 'card');
+
+        $this->assertSame(CartStatus::WaitingPayment, $cart->getStatus());
+        $this->assertSame(0, $this->stock()->getAvailable($availability));
+        $this->assertCount(1, static::getContainer()->get(StockReservationRepository::class)->findActiveForCart($cart));
+    }
+
+    public function testACartRefusedOnItsWayBackThroughCheckoutHoldsWhatItHeld(): void
+    {
+        $product = $this->product(1000, 0, slug: 'seat');
+        $availability = (new ProductAvailability())->setQuantity(2);
+        $product->addAvailability($availability);
+        $this->em()->flush();
+
+        $cart = $this->carts()->create();
+        $this->carts()->addProduct($cart, $product, quantity: 2);
+        $this->checkout()->checkout($cart, 'card');
+
+        // A seat is taken out of sale while the cart is being paid.
+        $availability->setQuantity(1);
+        $this->em()->flush();
+
+        try {
+            $this->checkout()->checkout($cart, 'card');
+            $this->fail('Two seats cannot be held any more.');
+        } catch (OutOfStockException $exception) {
+            // Its own two seats are not counted against it: one is left.
+            $this->assertSame(1, $exception->available);
+        }
+
+        // Nothing changed: the cart still waits for its payment, its seats held.
+        $held = static::getContainer()->get(StockReservationRepository::class)->findActiveForCart($cart);
+        $this->assertSame(CartStatus::WaitingPayment, $cart->getStatus());
+        $this->assertSame([ReservationStatus::Active], array_map(static fn ($reservation) => $reservation->getStatus(), $held));
+        $this->assertSame(0, $this->stock()->getAvailable($availability));
+
+        // Reopened, it lets go of them.
+        $this->checkout()->reopen($cart);
+        $this->assertSame(1, $this->stock()->getAvailable($availability));
     }
 
     public function testExpiryReleasesStock(): void

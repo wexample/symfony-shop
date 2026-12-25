@@ -73,6 +73,11 @@ class CartCheckoutService
         $this->stockService->reserveCart($cart);
         $cart->setStatus(CartStatus::WaitingPayment);
 
+        // A payment left by an earlier checkout is canceled below when the amount
+        // or the method changed. The cart lets go of it first: canceling the
+        // cart's own payment reopens the cart (see CartPaymentSubscriber), which
+        // would release the stock just held while the new payment runs.
+        $cart->setPayment(null);
         $payment = $this->paymentService->getOrCreateForPayable(
             $cart,
             $method,

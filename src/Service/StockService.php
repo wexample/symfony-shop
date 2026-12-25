@@ -56,9 +56,7 @@ class StockService
         $now = new DateTimeImmutable();
         $expiresAt = $now->add(new DateInterval($this->reservationTtl));
         $reservations = [];
-
-        // A cart going back through checkout keeps no stale hold.
-        $this->releaseCart($cart, flush: false);
+        $released = [];
 
         $connection = $this->entityManager->getConnection();
         $connection->beginTransaction();
@@ -88,6 +86,17 @@ class StockService
                 $this->entityManager->lock($availability, LockMode::PESSIMISTIC_WRITE);
             }
 
+            // A cart going back through checkout keeps no stale hold. Its previous
+            // holds are released in the database before the stock is read: the
+            // sum is made there, and would count them against the cart itself.
+            $released = $this->reservationRepository->findActiveForCart($cart);
+
+            foreach ($released as $reservation) {
+                $reservation->setStatus(ReservationStatus::Released);
+            }
+
+            $this->entityManager->flush();
+
             // Read in the order of the cart, as before: the item said out of
             // stock is the first one there is not enough left for.
             foreach ($holds as [$item, $availability]) {
@@ -114,6 +123,12 @@ class StockService
             $connection->commit();
         } catch (\Throwable $exception) {
             $connection->rollBack();
+
+            // The releases went back with the rest: the cart holds what it held.
+            // Forgotten here, those holds are read again as the database has them.
+            foreach ($released as $reservation) {
+                $this->entityManager->detach($reservation);
+            }
 
             throw $exception;
         }
