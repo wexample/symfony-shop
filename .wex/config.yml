@@ -4,7 +4,7 @@ domains: []
 git:
   publication_strategy: main_push
 global:
-  name: symfony_shop
+  name: symfony-shop
   type: app
   version: 8.0.2
 wex:
